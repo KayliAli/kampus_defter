@@ -2,12 +2,14 @@
 
 # dependencies
 node_modules/
+.npm/
 
 # Expo
 .expo/
 dist/
 web-build/
 expo-env.d.ts
+coverage/
 
 # Native
 .kotlin/
@@ -18,20 +20,27 @@ expo-env.d.ts
 *.key
 *.mobileprovision
 
+# Supabase
+supabase/.temp/
+
 # Metro
 .metro-health-check*
 
 # debug
+*.log
 npm-debug.*
 yarn-debug.*
 yarn-error.*
 
 # macOS
 .DS_Store
+Thumbs.db
 *.pem
 
 # local env files
 .env
+.env.*
+!.env.example
 .env*.local
 
 # typescript
@@ -40,3 +49,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# editor
+.idea/
+*.swp
+*.swo
