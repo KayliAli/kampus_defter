@@ -2,6 +2,7 @@ import { Link } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -10,12 +11,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../src/lib/supabase';
 import { COLORS, ui } from '../../src/lib/ui';
 
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState('');
   const [reset, setReset] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -93,10 +96,17 @@ export default function Login() {
         contentContainerStyle={[ui.page, { flexGrow: 1, flex: undefined }]}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={{ gap: 4, marginBottom: 8 }}>
-          <Text style={ui.title}>Kampüs</Text>
-          <Text style={ui.subtitle}>
-            {reset ? 'E-postana gelen kod ile şifreni sıfırla.' : 'Ders programı, görev, not ve mail takibin tek yerde.'}
+        <View style={{ alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <Image
+            source={require('../../assets/uygulama_logo.png')}
+            style={{ width: 180, height: 170 }}
+            resizeMode="contain"
+            accessibilityLabel="Kampüs Defter logosu"
+          />
+          <Text style={[ui.subtitle, { textAlign: 'center' }]}>
+            {reset
+              ? 'E-postana gelen kod ile şifreni sıfırla.'
+              : 'Ders programın, görevlerin ve notların tek yerde.'}
           </Text>
         </View>
         <TextInput
@@ -119,14 +129,32 @@ export default function Login() {
             keyboardType="number-pad"
           />
         )}
-        <TextInput
-          style={ui.input}
-          placeholder={reset ? 'Yeni şifre (en az 6 karakter)' : 'Şifre'}
-          placeholderTextColor={COLORS.muted}
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-        />
+        <View style={ui.passwordInput}>
+          <TextInput
+            style={ui.passwordTextInput}
+            placeholder={reset ? 'Yeni şifre (en az 6 karakter)' : 'Şifre'}
+            placeholderTextColor={COLORS.muted}
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry={!showPassword}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showPassword ? 'Şifreyi gizle' : 'Şifreyi göster'}
+            accessibilityState={{ selected: showPassword }}
+            hitSlop={8}
+            onPress={() => setShowPassword((visible) => !visible)}
+            style={ui.passwordVisibilityButton}
+          >
+            <Ionicons
+              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+              size={21}
+              color={COLORS.muted}
+            />
+          </Pressable>
+        </View>
         <Pressable
           style={[ui.button, busy && ui.buttonDisabled]}
           disabled={busy}

@@ -151,7 +151,7 @@ Deno.serve(async (req) => {
 
     if (mails.length) {
       const geminiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
-      const geminiModel = Deno.env.get('GEMINI_MODEL')?.trim() || 'gemini-2.5-flash';
+      const geminiModel = Deno.env.get('GEMINI_MODEL')?.trim() || 'gemini-3.8-flash';
       if (!geminiKey) {
         return json({ ok: false, error_code: 'config', message: 'Yapay zekâ API anahtarı tanımlı değil; örnek veri gösteriliyor.', data: buildMock() });
       }

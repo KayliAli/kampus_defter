@@ -8,7 +8,7 @@ export default function Layout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Bugün',
+          title: 'Ana sayfa',
           tabBarIcon: ({ focused, size }) => (
             <Ionicons name="home-outline" color={focused ? COLORS.primary : COLORS.muted} size={size} />
           ),

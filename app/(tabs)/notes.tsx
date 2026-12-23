@@ -2,6 +2,7 @@ import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { Alert, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
+import { FunctionsHttpError } from '@supabase/supabase-js';
 import { getCurrentDayOfWeek, isCurrentLesson, parseLocalDateTime } from '../../src/lib/date';
 import { pick, upload, userId } from '../../src/lib/image';
 import { supabase } from '../../src/lib/supabase';
@@ -9,6 +10,26 @@ import { COLORS, ui } from '../../src/lib/ui';
 import { schedule } from '../../src/services/notifications';
 import { generateAndShareNotePdf } from '../../src/services/pdf';
 import type { ApiResponse, Course, NoteArchive, ScheduleItem } from '../../src/types/models';
+
+async function getFunctionErrorMessage(error: Error): Promise<string> {
+  if (!(error instanceof FunctionsHttpError) || !(error.context instanceof Response)) {
+    return error.message;
+  }
+
+  const response = error.context;
+  const body = await response.clone().text();
+  if (!body) return `Edge Function HTTP ${response.status}`;
+
+  try {
+    const payload = JSON.parse(body) as { message?: unknown; error?: unknown };
+    if (typeof payload.message === 'string') return payload.message;
+    if (typeof payload.error === 'string') return payload.error;
+  } catch {
+    return `Edge Function HTTP ${response.status}: ${body.slice(0, 400)}`;
+  }
+
+  return `Edge Function HTTP ${response.status}: ${body.slice(0, 400)}`;
+}
 
 export default function Notes() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -127,7 +148,7 @@ export default function Notes() {
             },
           },
         );
-        if (error) throw error;
+        if (error) throw new Error(await getFunctionErrorMessage(error));
         if (!data?.ok || !data.data) {
           throw new Error(data?.message ?? 'Not analiz edilemedi.');
         }

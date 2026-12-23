@@ -19,8 +19,11 @@
 ## 3. Edge Functions (Yapay zekâ, mail, kampüs etkinlikleri)
 1. `npx supabase login` ve `npx supabase link`
 2. Sunucu sırlarını tanımlayın:
-   - `npx supabase secrets set GEMINI_API_KEY=... GEMINI_MODEL=gemini-2.5-flash` (`GEMINI_MODEL` boş bırakılırsa varsayılan olarak `gemini-2.5-flash` kullanılır)
+   - `npx supabase secrets set GEMINI_API_KEY=... GEMINI_MODEL=gemini-3.8-flash` (`GEMINI_MODEL` boş bırakılırsa varsayılan olarak `gemini-3.8-flash` kullanılır)
    - `npx supabase secrets set CAMPUS_FEED_URL=<RSS / Atom veya duyuru HTML adresi>`
+   - Tahta analizi `401` verirse `GEMINI_API_KEY` değerini Google AI Studio'dan alınmış etkin bir anahtarla Supabase Edge Function sırlarında güncelleyin. İstemci `.env` dosyasındaki değişkenler Edge Function'a aktarılmaz. `403` için Generative Language API'nin etkin ve API anahtarının bu API'ye izin verecek şekilde kısıtlanmamış olduğunu doğrulayın.
+   - Tahta analizi `404` verirse `GEMINI_MODEL` sırrını tam olarak `gemini-3.8-flash` yapın; `models/` öneki eklemeyin.
+   - Tahta analizi geçici `503`/`5xx` hatalarında üstel beklemeyle bir kez daha dener; kapasite hatası sürerse `gemini-3.6-flash` yedek modelini bir kez çağırır. Harici servis kesintileri veya tükenen kota yine de daha sonra tekrar denemeyi gerektirebilir.
 3. Fonksiyonları yayınlayın (oturum doğrulaması fonksiyon içinde yapılır):
    - `npx supabase functions deploy process-board-notes --no-verify-jwt`
    - `npx supabase functions deploy sync-mails --no-verify-jwt`

@@ -1,6 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import {
   DAY_NAMES,
   formatTurkishDateTime,
@@ -27,7 +28,7 @@ type MailSummary = {
   latest: MailItem | null;
 };
 
-export default function Today() {
+export default function Home() {
   const [lessons, setLessons] = useState<ScheduleItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -140,13 +141,27 @@ export default function Today() {
       refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={COLORS.primary} />}
     >
       <View style={ui.between}>
-        <View>
-          <Text style={ui.title}>Bugün</Text>
-          <Text style={ui.subtitle}>{todayName}</Text>
+        <View style={{ gap: 4 }}>
+          <Text style={ui.title}>Ana sayfa</Text>
+          <Text style={ui.subtitle}>{todayName} · {formatTurkishDateTime(new Date().toISOString())}</Text>
         </View>
-        <Pressable onPress={confirmSignOut}>
-          <Text style={ui.link}>Çıkış yap</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Çıkış yap"
+          hitSlop={8}
+          onPress={confirmSignOut}
+          style={ui.iconButton}
+        >
+          <Ionicons name="log-out-outline" size={21} color={COLORS.primary} />
         </Pressable>
+      </View>
+
+      <View style={ui.homeHero}>
+        <Text style={ui.homeHeroEyebrow}>KAMPÜS DEFTER</Text>
+        <Text style={ui.homeHeroTitle}>Üniversite hayatın, düzenli.</Text>
+        <Text style={ui.homeHeroSubtitle}>
+          Derslerini, görevlerini ve kampüs gündemini tek yerden takip et.
+        </Text>
       </View>
 
       {!!error && (

@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
 import { upload, userId } from '../lib/image';
 import { escapeHtml, markdownToHtml } from '../lib/markdown';
 import { supabase } from '../lib/supabase';
@@ -62,7 +63,12 @@ export async function generateAndShareNotePdf(note: NoteArchive): Promise<PdfExp
 </body>
 </html>`;
 
-  const { uri } = await Print.printToFileAsync({ html });
+  const { base64 } = await Print.printToFileAsync({ html, base64: true });
+  if (!base64) throw new Error('PDF dosyası paylaşım için okunamadı.');
+
+  const shareFile = new File(Paths.cache, `note-${note.id}-${Date.now()}.pdf`);
+  await shareFile.write(base64, { encoding: 'base64' });
+  const uri = shareFile.uri;
 
   let uploadedPath: string | null = null;
   let warning = '';

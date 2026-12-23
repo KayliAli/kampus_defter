@@ -1,4 +1,5 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import { File } from 'expo-file-system';
 import * as Picker from 'expo-image-picker';
 import { Alert, Linking } from 'react-native';
 import { supabase } from './supabase';
@@ -50,9 +51,8 @@ export async function pick(camera: boolean, multiple = false): Promise<string[]>
 }
 
 export async function upload(bucket: string, path: string, uri: string, type = 'image/jpeg') {
-  const res = await fetch(uri);
-  if (!res.ok) throw new Error('Dosya okunamadı.');
-  const body = await res.arrayBuffer();
+  const body = await new File(uri).arrayBuffer();
+  if (!body.byteLength) throw new Error('Dosya boş veya okunamadı.');
   const { error } = await supabase.storage
     .from(bucket)
     .upload(path, body, { contentType: type, upsert: true });

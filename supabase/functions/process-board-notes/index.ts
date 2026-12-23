@@ -8,6 +8,10 @@ const CORS = {
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RETRYABLE_AI_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const FALLBACK_AI_STATUSES = new Set([500, 502, 503, 504]);
+const MAX_AI_ATTEMPTS = 2;
+const AI_REQUEST_TIMEOUT_MS = 30000;
 
 const okJson = (data: unknown, message = '') =>
   Response.json({ ok: true, data, message }, { headers: CORS });
@@ -24,8 +28,43 @@ function parseModelJson(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+async function requestGemini(
+  model: string,
+  apiKey: string,
+  body: unknown,
+  maxAttempts = MAX_AI_ATTEMPTS,
+): Promise<Response> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      if (attempt === maxAttempts - 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt + Math.random() * 250));
+      continue;
+    }
+
+    if (!RETRYABLE_AI_STATUSES.has(response.status) || attempt === maxAttempts - 1) {
+      return response;
+    }
+
+    await response.arrayBuffer();
+    await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt + Math.random() * 250));
+  }
+
+  throw new Error('Gemini isteği tamamlanamadı.');
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  let stage = 'İstek hazırlanıyor';
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const apiKey =
@@ -44,7 +83,7 @@ Deno.serve(async (req) => {
     if (authError || !user) return failJson('auth', 'Oturum geçersiz.');
 
     const geminiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
-    const geminiModel = Deno.env.get('GEMINI_MODEL')?.trim() || 'gemini-2.5-flash';
+    const geminiModel = Deno.env.get('GEMINI_MODEL')?.trim() || 'gemini-3.8-flash';
     if (!geminiKey) return failJson('config', 'Yapay zekâ API anahtarı tanımlı değil.');
 
     const body = await req.json();
@@ -68,6 +107,7 @@ Deno.serve(async (req) => {
     }
 
     const images = [];
+    stage = 'Tahta fotoğrafları okunuyor';
     for (const p of photo_paths) {
       const { data, error } = await db.storage.from('note-photos').download(String(p));
       if (error) throw error;
@@ -85,30 +125,81 @@ Deno.serve(async (req) => {
       '"exam_highlights": string[] (sınavda çıkabilir odak noktaları), ' +
       '"suggested_actions": string[] (kısa, uygulanabilir çalışma görevleri veya hatırlatma önerileri)}';
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }, ...images] }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
-        signal: AbortSignal.timeout(60000),
+    stage = 'Yapay zekâ notları oluşturuyor';
+    const requestBody = {
+      contents: [{ parts: [{ text: prompt }, ...images] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            clean_markdown: { type: 'STRING' },
+            key_concepts: { type: 'ARRAY', items: { type: 'STRING' } },
+            exam_highlights: { type: 'ARRAY', items: { type: 'STRING' } },
+            suggested_actions: { type: 'ARRAY', items: { type: 'STRING' } },
+          },
+          required: ['clean_markdown', 'key_concepts', 'exam_highlights', 'suggested_actions'],
+        },
       },
-    );
+    };
+    let usedModel = geminiModel;
+    let res = await requestGemini(usedModel, geminiKey, requestBody);
+    if (FALLBACK_AI_STATUSES.has(res.status) && usedModel !== 'gemini-3.6-flash') {
+      await res.arrayBuffer();
+      usedModel = 'gemini-3.6-flash';
+      res = await requestGemini(usedModel, geminiKey, requestBody, 1);
+    }
+    if (res.status === 401) {
+      return failJson(
+        'ai_auth',
+        'Gemini API anahtarı kabul edilmedi (401). Supabase Edge Function içindeki GEMINI_API_KEY sırrını geçerli bir Google AI Studio anahtarıyla güncelleyin.',
+      );
+    }
+    if (res.status === 403) {
+      return failJson(
+        'ai_permission',
+        'Gemini API erişimi engellendi (403). Generative Language API etkinliğini ve anahtar kısıtlamalarını kontrol edin.',
+      );
+    }
+    if (res.status === 404) {
+      return failJson(
+        'ai_model',
+        `Gemini modeli bulunamadı (404): "${usedModel}". Supabase GEMINI_MODEL sırrını "gemini-3.8-flash" olarak ayarlayın; "models/" öneki kullanmayın.`,
+      );
+    }
+    if (res.status === 503) {
+      return failJson(
+        'ai_unavailable',
+        `Gemini şu anda yoğun veya geçici olarak kullanılamıyor (503). Otomatik tekrar denemeleri${usedModel !== geminiModel ? ' ve yedek model' : ''} başarısız oldu; lütfen biraz sonra tekrar deneyin.`,
+      );
+    }
+    if (res.status === 429) {
+      return failJson(
+        'ai_rate_limit',
+        'Gemini istek kotası geçici olarak aşıldı (429). Otomatik tekrar denemeler başarısız oldu; kota yenilendiğinde tekrar deneyin.',
+      );
+    }
+    if (FALLBACK_AI_STATUSES.has(res.status) || res.status === 408) {
+      return failJson(
+        'ai_unavailable',
+        `Gemini geçici bir servis hatası verdi (${res.status}). Otomatik tekrar denemeler${usedModel !== geminiModel ? ' ve yedek model' : ''} başarısız oldu; lütfen biraz sonra tekrar deneyin.`,
+      );
+    }
     if (!res.ok) return failJson('ai', `Yapay zekâ servisi yanıt vermedi (${res.status}).`);
 
+    stage = 'Yapay zekâ yanıtı okunuyor';
     const payload = await res.json();
     const rawText = payload?.candidates?.[0]?.content?.parts
       ?.map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
       .join('') ?? '';
     if (!rawText) return failJson('ai', 'Yapay zekâ servisinden boş yanıt döndü.');
 
+    stage = 'Yapay zekâ yanıtı doğrulanıyor';
     const out = parseModelJson(rawText);
     const list = (x: unknown) =>
       Array.isArray(x) ? x.map((v) => String(v).trim()).filter(Boolean) : [];
 
+    stage = 'Not veritabanına kaydediliyor';
     const note = await db.from('note_archives').upsert({
       id: note_id,
       course_id,
@@ -120,7 +211,9 @@ Deno.serve(async (req) => {
     }, { onConflict: 'id' }).select().single();
     if (note.error) throw note.error;
 
-    await db.from('note_photos').delete().eq('note_id', note_id);
+    stage = 'Fotoğraf kayıtları güncelleniyor';
+    const deletedPhotos = await db.from('note_photos').delete().eq('note_id', note_id);
+    if (deletedPhotos.error) throw deletedPhotos.error;
     const photos = await db.from('note_photos').insert(
       photo_paths.map((storage_path: string, sort_order: number) => ({
         note_id,
@@ -135,7 +228,8 @@ Deno.serve(async (req) => {
 
     return okJson(note.data);
   } catch (e) {
-    console.error(e);
-    return failJson('server', 'Not işlenemedi, tekrar deneyin.');
+    const detail = e instanceof Error ? e.message : String(e);
+    console.error(`process-board-notes failed at "${stage}"`, e);
+    return failJson('server', `${stage} aşamasında hata oluştu: ${detail}`);
   }
 });
