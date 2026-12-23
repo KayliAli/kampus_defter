@@ -1,12 +1,26 @@
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { Alert, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { FunctionsHttpError } from '@supabase/supabase-js';
+import { DateTimePickerField } from '../../src/components/calendar';
 import { getCurrentDayOfWeek, isCurrentLesson, parseLocalDateTime } from '../../src/lib/date';
+import { feedback } from '../../src/lib/feedback';
 import { pick, upload, userId } from '../../src/lib/image';
 import { supabase } from '../../src/lib/supabase';
+import { useTheme } from '../../src/lib/theme';
 import { COLORS, ui } from '../../src/lib/ui';
+import { TabSwipeView } from '../../src/components/tab-swipe-view';
 import { schedule } from '../../src/services/notifications';
 import { generateAndShareNotePdf } from '../../src/services/pdf';
 import type { ApiResponse, Course, NoteArchive, ScheduleItem } from '../../src/types/models';
@@ -32,6 +46,7 @@ async function getFunctionErrorMessage(error: Error): Promise<string> {
 }
 
 export default function Notes() {
+  useTheme();
   const [courses, setCourses] = useState<Course[]>([]);
   const [suggestedCourseId, setSuggestedCourseId] = useState<string | null>(null);
   const [list, setList] = useState<NoteArchive[]>([]);
@@ -51,7 +66,7 @@ export default function Notes() {
     try {
       await job();
     } catch (e) {
-      Alert.alert('İşlem tamamlanamadı', (e as Error).message);
+      feedback.show('İşlem tamamlanamadı', (e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -82,7 +97,7 @@ export default function Notes() {
         setCourse((prev) => prev ?? activeLesson.course_id);
       }
     } catch (e) {
-      Alert.alert('Yüklenemedi', (e as Error).message);
+      feedback.show('Yüklenemedi', (e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -103,16 +118,16 @@ export default function Notes() {
       .select('storage_path')
       .eq('note_id', selected.id)
       .order('sort_order');
-    if (files.error || !files.data.length) return;
+    if (files.error) throw files.error;
+    if (!files.data.length) return;
     const signed = await supabase.storage
       .from('note-photos')
       .createSignedUrls(
         files.data.map((f) => f.storage_path),
         600,
       );
-    if (!signed.error && signed.data) {
-      setNotePhotos(signed.data.map((s) => s.signedUrl).filter((u): u is string => Boolean(u)));
-    }
+    if (signed.error) throw signed.error;
+    setNotePhotos(signed.data.map((s) => s.signedUrl).filter((u): u is string => Boolean(u)));
   };
 
   const addPhotos = (camera: boolean) =>
@@ -164,63 +179,65 @@ export default function Notes() {
       }
     });
 
-  const exportPdf = () =>
+  const exportPdf = (target: NoteArchive) =>
     run(async () => {
-      if (!note) return;
-      const res = await generateAndShareNotePdf(note);
+      const res = await generateAndShareNotePdf(target);
       if (res.uploadedPath) {
-        setNote({ ...note, pdf_path: res.uploadedPath });
+        setNote((current) =>
+          current?.id === target.id ? { ...current, pdf_path: res.uploadedPath } : current,
+        );
         await load();
       }
       if (res.warning) {
-        Alert.alert('Bilgi', res.warning);
+        feedback.show('Bilgi', res.warning, 'warning');
+      } else {
+        feedback.show('PDF hazır', 'Not PDF olarak paylaşıldı.', 'success');
       }
     });
 
-  const deleteNote = (target: NoteArchive) => {
-    Alert.alert('Not silinsin mi?', `"${target.title}" ve bağlı fotoğraflar silinecek.`, [
-      { text: 'Vazgeç', style: 'cancel' },
-      {
-        text: 'Sil',
-        style: 'destructive',
-        onPress: () =>
-          run(async () => {
-            const files = await supabase
-              .from('note_photos')
-              .select('storage_path')
-              .eq('note_id', target.id);
-            const { error } = await supabase.from('note_archives').delete().eq('id', target.id);
-            if (error) throw error;
-            if (!files.error && files.data.length) {
-              await supabase.storage
-                .from('note-photos')
-                .remove(files.data.map((f) => f.storage_path))
-                .catch(() => {});
-            }
-            if (target.pdf_path) {
-              await supabase.storage.from('note-pdfs').remove([target.pdf_path]).catch(() => {});
-            }
-            if (note?.id === target.id) {
-              setNote(null);
-              setNotePhotos([]);
-            }
-            await load();
-          }),
-      },
-    ]);
+  const deleteNote = async (target: NoteArchive) => {
+    const confirmed = await feedback.confirm(
+      'Not silinsin mi?',
+      `"${target.title}" ve bağlı fotoğraflar silinecek.`,
+      { confirmLabel: 'Sil', destructive: true },
+    );
+    if (!confirmed) return;
+    await run(async () => {
+      const files = await supabase
+        .from('note_photos')
+        .select('storage_path')
+        .eq('note_id', target.id);
+      if (files.error) throw files.error;
+      const { error } = await supabase.from('note_archives').delete().eq('id', target.id);
+      if (error) throw error;
+      if (files.data.length) {
+        const { error: removeError } = await supabase.storage
+          .from('note-photos')
+          .remove(files.data.map((f) => f.storage_path));
+        if (removeError) throw removeError;
+      }
+      if (target.pdf_path) {
+        const { error: removePdfError } = await supabase.storage.from('note-pdfs').remove([target.pdf_path]);
+        if (removePdfError) throw removePdfError;
+      }
+      if (note?.id === target.id) {
+        setNote(null);
+        setNotePhotos([]);
+      }
+      await load();
+    });
   };
 
-  const addSuggested = (actionTitle: string, key: string, kind: 'tasks' | 'events') =>
+  const addSuggested = (target: NoteArchive, actionTitle: string, key: string, kind: 'tasks' | 'events') =>
     run(async () => {
-      if (!note) return;
       let targetIso: string | null = null;
       if (actionDate.trim()) {
         const parsed = parseLocalDateTime(actionDate);
-        if (!parsed) throw new Error('Tarih biçimi geçersiz. Örnek: 2026-12-25 14:30');
+        if (!parsed) throw new Error('Seçilen tarih geçersiz. Tarih seçiciyi yeniden deneyin.');
         targetIso = parsed.toISOString();
       }
       if (kind === 'events' && !targetIso) {
-        throw new Error('Takvime eklemek için tarih girin (örn: 2026-12-25 14:30).');
+        throw new Error('Takvime eklemek için bir tarih seçin.');
       }
 
       const { data, error } =
@@ -229,7 +246,7 @@ export default function Notes() {
               .from('tasks')
               .insert({
                 title: actionTitle,
-                course_id: note.course_id,
+                course_id: target.course_id,
                 due_at: targetIso,
                 source: 'note',
               })
@@ -250,23 +267,126 @@ export default function Notes() {
         await supabase.from(kind).update({ notification_id: notifId }).eq('id', data.id);
       }
       setAddedActions((prev) => ({ ...prev, [`${key}-${kind}`]: true }));
-      Alert.alert('Eklendi', `${actionTitle}\n${kind === 'tasks' ? 'Görevlere eklendi.' : 'Takvime eklendi.'}`);
+      feedback.show(
+        'Eklendi',
+        `${actionTitle} · ${kind === 'tasks' ? 'Görevlere eklendi.' : 'Takvime eklendi.'}`,
+        'success',
+      );
     });
 
-  const concepts = Array.isArray(note?.key_concepts) ? note!.key_concepts : [];
-  const highlights = Array.isArray(note?.exam_highlights) ? note!.exam_highlights : [];
-  const actions = Array.isArray(note?.suggested_actions) ? note!.suggested_actions : [];
   const filteredList = filterCourseId ? list.filter((n) => n.course_id === filterCourseId) : list;
   const courseName = (id: string | null) => courses.find((c) => c.id === id)?.name;
+  const renderExpandedNote = (target: NoteArchive) => {
+    const concepts = Array.isArray(target.key_concepts) ? target.key_concepts : [];
+    const highlights = Array.isArray(target.exam_highlights) ? target.exam_highlights : [];
+    const actions = Array.isArray(target.suggested_actions) ? target.suggested_actions : [];
+    const photosForNote = note?.id === target.id ? notePhotos : [];
+
+    return (
+      <View style={{ borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 12, gap: 12 }}>
+        <Text style={{ color: COLORS.text, lineHeight: 21 }}>{target.clean_markdown}</Text>
+
+        {concepts.length > 0 && (
+          <View style={{ gap: 5 }}>
+            <Text style={{ fontWeight: '700', color: COLORS.notesAccent }}>Anahtar kavramlar</Text>
+            <View style={ui.row}>
+              {concepts.map((concept, idx) => (
+                <View key={`${idx}-${concept}`} style={[ui.badge, { backgroundColor: COLORS.notesSoft }]}>
+                  <Text style={[ui.badgeText, { color: COLORS.notesAccent }]}>{concept}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {highlights.length > 0 && (
+          <View style={{ gap: 5 }}>
+            <Text style={{ fontWeight: '700', color: COLORS.notesAccent }}>Sınavda çıkabilir</Text>
+            {highlights.map((highlight, idx) => (
+              <Text key={`${idx}-${highlight}`} style={{ color: COLORS.text }}>• {highlight}</Text>
+            ))}
+          </View>
+        )}
+
+        {actions.length > 0 && (
+          <View style={{ gap: 8 }}>
+            <Text style={{ fontWeight: '700', color: COLORS.notesAccent }}>Önerilen görev / hatırlatma</Text>
+            <DateTimePickerField
+              value={actionDate}
+              onChange={setActionDate}
+              placeholder="İsteğe bağlı tarih seç"
+              accentColor={COLORS.notesAction}
+              allowClear
+            />
+            {actions.map((action, idx) => {
+              const key = `${idx}-${action}`;
+              return (
+                <View key={key} style={{ borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 8, gap: 4 }}>
+                  <Text style={{ color: COLORS.text, fontWeight: '500' }}>{action}</Text>
+                  <View style={ui.row}>
+                    <Pressable disabled={busy || addedActions[`${key}-tasks`]} onPress={() => addSuggested(target, action, key, 'tasks')}>
+                      <Text style={[ui.link, { color: COLORS.notesAccent, textAlign: 'left' }]}>
+                        {addedActions[`${key}-tasks`] ? '✓ Göreve eklendi' : '+ Göreve ekle'}
+                      </Text>
+                    </Pressable>
+                    <Pressable disabled={busy || addedActions[`${key}-events`]} onPress={() => addSuggested(target, action, key, 'events')}>
+                      <Text style={[ui.link, { color: COLORS.notesAccent, textAlign: 'left' }]}>
+                        {addedActions[`${key}-events`] ? '✓ Takvime eklendi' : '+ Takvime ekle'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {photosForNote.length > 0 && (
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontWeight: '700', color: COLORS.notesAccent }}>Orijinal tahta fotoğrafları</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {photosForNote.map((uri, idx) => (
+                <Image
+                  key={`${idx}-${uri}`}
+                  source={{ uri }}
+                  style={{ width: 96, height: 96, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border }}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={ui.row}>
+          <Pressable
+            style={[ui.button, { flex: 1, backgroundColor: COLORS.notesAction }, busy && ui.buttonDisabled]}
+            disabled={busy}
+            onPress={() => exportPdf(target)}
+          >
+            <Text style={ui.buttonText}>PDF oluştur ve paylaş</Text>
+          </Pressable>
+          <Pressable
+            style={[ui.dangerButton, { paddingHorizontal: 14 }]}
+            disabled={busy}
+            onPress={() => void deleteNote(target)}
+          >
+            <Text style={ui.dangerButtonText}>Sil</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
 
   return (
-    <ScrollView
-      contentContainerStyle={ui.scroll}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={COLORS.primary} />}
-    >
-      <View style={ui.card}>
-        <Text style={ui.sectionTitle}>Yeni tahta notu</Text>
+    <TabSwipeView>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <ScrollView
+        contentContainerStyle={[ui.scroll, { backgroundColor: COLORS.notesSurface }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={COLORS.notesAccent} />}
+      >
+      <View style={[ui.card, { borderTopWidth: 3, borderTopColor: COLORS.notesAccent }]}>
+        <Text style={[ui.sectionTitle, { color: COLORS.notesAccent }]}>Yeni tahta notu</Text>
         <TextInput
           style={ui.input}
           placeholder="Not başlığı (örn: 4. Hafta Türev Uygulamaları)"
@@ -288,8 +408,8 @@ export default function Notes() {
                     style={[
                       ui.chip,
                       selected && {
-                        backgroundColor: c.color_hex ?? COLORS.primary,
-                        borderColor: c.color_hex ?? COLORS.primary,
+                        backgroundColor: c.color_hex ?? COLORS.notesAction,
+                        borderColor: c.color_hex ?? COLORS.notesAccent,
                       },
                     ]}
                     onPress={() => setCourse(selected ? null : c.id)}
@@ -307,18 +427,26 @@ export default function Notes() {
 
         <View style={ui.row}>
           <Pressable
-            style={[ui.outlineButton, { flex: 1 }, busy && ui.buttonDisabled]}
+            style={[
+              ui.outlineButton,
+              { flex: 1, borderColor: COLORS.notesAccent },
+              busy && ui.buttonDisabled,
+            ]}
             disabled={busy}
             onPress={() => addPhotos(true)}
           >
-            <Text style={ui.outlineButtonText}>Fotoğraf çek</Text>
+            <Text style={[ui.outlineButtonText, { color: COLORS.notesAccent }]}>Fotoğraf çek</Text>
           </Pressable>
           <Pressable
-            style={[ui.outlineButton, { flex: 1 }, busy && ui.buttonDisabled]}
+            style={[
+              ui.outlineButton,
+              { flex: 1, borderColor: COLORS.notesAccent },
+              busy && ui.buttonDisabled,
+            ]}
             disabled={busy}
             onPress={() => addPhotos(false)}
           >
-            <Text style={ui.outlineButtonText}>Galeriden seç</Text>
+            <Text style={[ui.outlineButtonText, { color: COLORS.notesAccent }]}>Galeriden seç</Text>
           </Pressable>
         </View>
 
@@ -344,7 +472,7 @@ export default function Notes() {
                     justifyContent: 'center',
                   }}
                 >
-                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>✕</Text>
+                  <Text style={{ color: COLORS.surface, fontSize: 12, fontWeight: '700' }}>✕</Text>
                 </Pressable>
               </View>
             ))}
@@ -352,7 +480,11 @@ export default function Notes() {
         )}
 
         <Pressable
-          style={[ui.button, (busy || !photos.length) && ui.buttonDisabled]}
+          style={[
+            ui.button,
+            { backgroundColor: COLORS.notesAction },
+            (busy || !photos.length) && ui.buttonDisabled,
+          ]}
           disabled={busy || !photos.length}
           onPress={analyze}
         >
@@ -362,119 +494,15 @@ export default function Notes() {
         </Pressable>
       </View>
 
-      {note && (
-        <View style={ui.card}>
-          <View style={ui.between}>
-            <View style={{ flex: 1 }}>
-              <Text style={ui.sectionTitle}>{note.title}</Text>
-              {!!courseName(note.course_id) && (
-                <Text style={ui.subtitle}>{courseName(note.course_id)}</Text>
-              )}
-            </View>
-            {note.pdf_path && (
-              <View style={ui.badge}>
-                <Text style={ui.badgeText}>PDF yedekli</Text>
-              </View>
-            )}
-          </View>
-
-          <Text style={{ color: COLORS.text, lineHeight: 21 }}>{note.clean_markdown}</Text>
-
-          {concepts.length > 0 && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ fontWeight: '700', color: COLORS.primaryDark }}>Anahtar kavramlar</Text>
-              <View style={ui.row}>
-                {concepts.map((c, idx) => (
-                  <View key={`${idx}-${c}`} style={ui.badge}>
-                    <Text style={ui.badgeText}>{c}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-          )}
-
-          {highlights.length > 0 && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ fontWeight: '700', color: COLORS.primaryDark }}>Sınavda çıkabilir</Text>
-              {highlights.map((h, idx) => (
-                <Text key={`${idx}-${h}`} style={{ color: COLORS.text }}>• {h}</Text>
-              ))}
-            </View>
-          )}
-
-          {actions.length > 0 && (
-            <View style={{ gap: 6 }}>
-              <Text style={{ fontWeight: '700', color: COLORS.primaryDark }}>Önerilen görev / hatırlatma</Text>
-              <TextInput
-                style={ui.input}
-                placeholder="İsteğe bağlı tarih (YYYY-AA-GG SS:DD)"
-                placeholderTextColor={COLORS.muted}
-                value={actionDate}
-                onChangeText={setActionDate}
-              />
-              {actions.map((a, idx) => {
-                const key = `${idx}-${a}`;
-                return (
-                  <View key={key} style={{ borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 6, gap: 4 }}>
-                    <Text style={{ color: COLORS.text, fontWeight: '500' }}>{a}</Text>
-                    <View style={ui.row}>
-                      <Pressable disabled={busy || addedActions[`${key}-tasks`]} onPress={() => addSuggested(a, key, 'tasks')}>
-                        <Text style={ui.link}>
-                          {addedActions[`${key}-tasks`] ? '✓ Göreve eklendi' : '+ Göreve ekle'}
-                        </Text>
-                      </Pressable>
-                      <Pressable disabled={busy || addedActions[`${key}-events`]} onPress={() => addSuggested(a, key, 'events')}>
-                        <Text style={ui.link}>
-                          {addedActions[`${key}-events`] ? '✓ Takvime eklendi' : '+ Takvime ekle'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          )}
-
-          {notePhotos.length > 0 && (
-            <View style={{ gap: 6 }}>
-              <Text style={{ fontWeight: '700', color: COLORS.primaryDark }}>Orijinal tahta fotoğrafları</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                {notePhotos.map((u, idx) => (
-                  <Image
-                    key={`${idx}-${u}`}
-                    source={{ uri: u }}
-                    style={{ width: 96, height: 96, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border }}
-                  />
-                ))}
-              </ScrollView>
-            </View>
-          )}
-
-          <View style={ui.row}>
-            <Pressable
-              style={[ui.button, { flex: 1 }, busy && ui.buttonDisabled]}
-              disabled={busy}
-              onPress={exportPdf}
-            >
-              <Text style={ui.buttonText}>PDF oluştur ve paylaş</Text>
-            </Pressable>
-            <Pressable
-              style={[ui.dangerButton, { paddingHorizontal: 14 }]}
-              disabled={busy}
-              onPress={() => deleteNote(note)}
-            >
-              <Text style={ui.dangerButtonText}>Sil</Text>
-            </Pressable>
-          </View>
-        </View>
-      )}
-
       <View style={ui.card}>
-        <Text style={ui.sectionTitle}>Arşiv ({filteredList.length})</Text>
+        <Text style={[ui.sectionTitle, { color: COLORS.notesAccent }]}>Arşiv ({filteredList.length})</Text>
         {courses.length > 0 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
             <Pressable
-              style={[ui.chip, !filterCourseId && ui.chipActive]}
+              style={[
+                ui.chip,
+                !filterCourseId && { backgroundColor: COLORS.notesAction, borderColor: COLORS.notesAccent },
+              ]}
               onPress={() => setFilterCourseId(null)}
             >
               <Text style={[ui.chipText, !filterCourseId && ui.chipTextActive]}>Tümü</Text>
@@ -484,7 +512,10 @@ export default function Notes() {
               return (
                 <Pressable
                   key={c.id}
-                  style={[ui.chip, active && ui.chipActive]}
+                  style={[
+                    ui.chip,
+                    active && { backgroundColor: COLORS.notesAction, borderColor: COLORS.notesAccent },
+                  ]}
                   onPress={() => setFilterCourseId(active ? null : c.id)}
                 >
                   <Text style={[ui.chipText, active && ui.chipTextActive]}>{c.name}</Text>
@@ -495,34 +526,69 @@ export default function Notes() {
         )}
 
         {filteredList.length ? (
-          filteredList.map((n) => (
-            <Pressable
-              key={n.id}
-              onPress={() => openNote(n)}
-              style={{
-                borderTopWidth: 1,
-                borderColor: COLORS.border,
-                paddingTop: 8,
-                gap: 2,
-              }}
-            >
-              <View style={ui.between}>
-                <Text style={{ fontWeight: '600', color: COLORS.text, flex: 1 }}>{n.title}</Text>
-                {n.pdf_path && (
-                  <View style={ui.badge}>
-                    <Text style={ui.badgeText}>PDF</Text>
+          filteredList.map((n) => {
+            const expanded = note?.id === n.id;
+            return (
+              <View
+                key={n.id}
+                style={{
+                  borderTopWidth: 1,
+                  borderColor: COLORS.border,
+                  paddingTop: 10,
+                  gap: 8,
+                  borderLeftWidth: expanded ? 3 : 0,
+                  borderLeftColor: COLORS.notesAccent,
+                  paddingLeft: expanded ? 10 : 0,
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded }}
+                  onPress={() => {
+                    if (expanded) {
+                      setNote(null);
+                      setNotePhotos([]);
+                      setAddedActions({});
+                      setActionDate('');
+                    } else {
+                      setActionDate('');
+                      void run(async () => openNote(n));
+                    }
+                  }}
+                  style={ui.between}
+                >
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text style={{ fontWeight: '700', color: COLORS.text }}>{n.title}</Text>
+                    {!!courseName(n.course_id) && (
+                      <Text style={ui.subtitle}>{courseName(n.course_id)}</Text>
+                    )}
+                    {!!n.clean_markdown && (
+                      <Text style={ui.subtitle} numberOfLines={expanded ? undefined : 2}>
+                        {n.clean_markdown}
+                      </Text>
+                    )}
                   </View>
-                )}
+                  <View style={[ui.row, { flexWrap: 'nowrap' }]}>
+                    {n.pdf_path && (
+                      <View style={[ui.badge, { backgroundColor: COLORS.notesSoft }]}>
+                        <Text style={[ui.badgeText, { color: COLORS.notesAccent }]}>PDF</Text>
+                      </View>
+                    )}
+                    <Text style={{ color: COLORS.notesAccent, fontSize: 18, fontWeight: '700', paddingHorizontal: 4 }}>
+                      {expanded ? '−' : '+'}
+                    </Text>
+                  </View>
+                </Pressable>
+                {expanded && note && renderExpandedNote(n)}
               </View>
-              {!!courseName(n.course_id) && (
-                <Text style={ui.subtitle}>{courseName(n.course_id)}</Text>
-              )}
-            </Pressable>
-          ))
+            );
+          })
         ) : (
           <Text style={ui.subtitle}>Bu filtrede kayıtlı not yok.</Text>
         )}
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
+    </TabSwipeView>
   );
 }

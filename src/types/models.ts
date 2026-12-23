@@ -65,10 +65,12 @@ export interface CalendarEvent {
 
 export interface CampusEvent {
   id: string;
+  source_id: string;
   external_url: string;
   title: string;
   description: string | null;
   starts_at: string | null;
+  source_updated_at: string | null;
   location: string | null;
   fetched_at: string;
 }

@@ -1,7 +1,6 @@
 import { Link } from 'expo-router';
 import { useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -10,28 +9,36 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { feedback } from '../../src/lib/feedback';
+import { useTheme } from '../../src/lib/theme';
 import { supabase } from '../../src/lib/supabase';
 import { COLORS, ui } from '../../src/lib/ui';
 
 export default function Register() {
+  useTheme();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [noticeRead, setNoticeRead] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function signUp() {
     const cleanName = name.trim();
     const cleanEmail = email.trim();
     if (!cleanName) {
-      Alert.alert('Eksik bilgi', 'Ad soyad alanını doldurun.');
+      feedback.show('Eksik bilgi', 'Ad soyad alanını doldurun.', 'warning');
       return;
     }
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      Alert.alert('Geçersiz e-posta', 'Geçerli bir e-posta adresi girin.');
+      feedback.show('Geçersiz e-posta', 'Geçerli bir e-posta adresi girin.', 'warning');
       return;
     }
     if (password.length < 6) {
-      Alert.alert('Zayıf şifre', 'Şifre en az 6 karakter olmalıdır.');
+      feedback.show('Zayıf şifre', 'Şifre en az 6 karakter olmalıdır.', 'warning');
+      return;
+    }
+    if (!noticeRead) {
+      feedback.show('Bilgilendirme gerekli', 'Kayıt olmadan önce KVKK aydınlatma metnini görüntüleyip okuduğunuzu belirtin.', 'warning');
       return;
     }
 
@@ -44,10 +51,10 @@ export default function Register() {
       });
       if (error) throw error;
       if (!data.session) {
-        Alert.alert('E-postanı doğrula', 'Doğrulama bağlantısına tıkladıktan sonra giriş yap.');
+        feedback.show('E-postanı doğrula', 'Doğrulama bağlantısına tıkladıktan sonra giriş yap.', 'info');
       }
     } catch (e) {
-      Alert.alert('Kayıt tamamlanamadı', (e as Error).message);
+      feedback.show('Kayıt tamamlanamadı', (e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -91,6 +98,31 @@ export default function Register() {
           onChangeText={setPassword}
           secureTextEntry
         />
+        <View style={[ui.row, { alignItems: 'center' }]}>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: noticeRead }}
+            onPress={() => setNoticeRead((read) => !read)}
+            style={[ui.row, { flex: 1, flexWrap: 'nowrap' }]}
+          >
+            <View
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: noticeRead ? COLORS.primaryAccent : COLORS.borderStrong,
+                backgroundColor: noticeRead ? COLORS.primaryAction : COLORS.surface,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {noticeRead && <Text style={{ color: '#fff', fontWeight: '700' }}>✓</Text>}
+            </View>
+            <Text style={[ui.subtitle, { flex: 1 }]}>KVKK aydınlatma metnini okudum.</Text>
+          </Pressable>
+          <Link href="/privacy" style={[ui.link, { padding: 4 }]}>Metin</Link>
+        </View>
         <Pressable style={[ui.button, busy && ui.buttonDisabled]} disabled={busy} onPress={signUp}>
           <Text style={ui.buttonText}>{busy ? 'Bekleyin…' : 'Kayıt ol'}</Text>
         </Pressable>

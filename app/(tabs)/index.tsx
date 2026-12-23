@@ -1,7 +1,6 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import {
   DAY_NAMES,
   formatTurkishDateTime,
@@ -10,6 +9,9 @@ import {
   normalizeTime,
 } from '../../src/lib/date';
 import { supabase } from '../../src/lib/supabase';
+import { feedback } from '../../src/lib/feedback';
+import { useTheme } from '../../src/lib/theme';
+import { TabSwipeView } from '../../src/components/tab-swipe-view';
 import { COLORS, ui } from '../../src/lib/ui';
 import { sync } from '../../src/services/mail';
 import type { CalendarEvent, MailItem, NoteArchive, ScheduleItem, TaskItem } from '../../src/types/models';
@@ -29,6 +31,7 @@ type MailSummary = {
 };
 
 export default function Home() {
+  useTheme();
   const [lessons, setLessons] = useState<ScheduleItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -121,39 +124,24 @@ export default function Home() {
       const r = await sync();
       setWarning(r.warning);
       await load();
+    } catch (e) {
+      feedback.show('Yenileme başarısız', (e as Error).message, 'error');
     } finally {
       setLoading(false);
     }
   };
 
-  const confirmSignOut = () => {
-    Alert.alert('Çıkış yapılsın mı?', 'Çıkış yapıldığında cihazdaki mail jetonu ve planlı bildirimler temizlenir.', [
-      { text: 'Vazgeç', style: 'cancel' },
-      { text: 'Çıkış yap', style: 'destructive', onPress: () => supabase.auth.signOut() },
-    ]);
-  };
-
   const todayName = DAY_NAMES[getCurrentDayOfWeek()];
 
   return (
+    <TabSwipeView>
     <ScrollView
-      contentContainerStyle={ui.scroll}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={COLORS.primary} />}
+      contentContainerStyle={[ui.scroll, { backgroundColor: COLORS.homeSurface }]}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={COLORS.primaryAccent} />}
     >
-      <View style={ui.between}>
-        <View style={{ gap: 4 }}>
-          <Text style={ui.title}>Ana sayfa</Text>
-          <Text style={ui.subtitle}>{todayName} · {formatTurkishDateTime(new Date().toISOString())}</Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Çıkış yap"
-          hitSlop={8}
-          onPress={confirmSignOut}
-          style={ui.iconButton}
-        >
-          <Ionicons name="log-out-outline" size={21} color={COLORS.primary} />
-        </Pressable>
+      <View style={{ gap: 4 }}>
+        <Text style={ui.title}>Ana sayfa</Text>
+        <Text style={ui.subtitle}>{todayName} · {formatTurkishDateTime(new Date().toISOString())}</Text>
       </View>
 
       <View style={ui.homeHero}>
@@ -256,8 +244,8 @@ export default function Home() {
       <View style={ui.card}>
         <View style={ui.between}>
           <Text style={ui.sectionTitle}>Yaklaşan etkinlikler</Text>
-          <Pressable onPress={() => router.push('/planner')}>
-            <Text style={ui.subtitle}>Takvim →</Text>
+          <Pressable onPress={() => router.push('/events')}>
+            <Text style={ui.subtitle}>Etkinlikler →</Text>
           </Pressable>
         </View>
         {events.length ? (
@@ -334,5 +322,6 @@ export default function Home() {
         )}
       </Pressable>
     </ScrollView>
+    </TabSwipeView>
   );
 }

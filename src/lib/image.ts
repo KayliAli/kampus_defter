@@ -1,31 +1,30 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { File } from 'expo-file-system';
 import * as Picker from 'expo-image-picker';
-import { Alert, Linking } from 'react-native';
+import { Linking } from 'react-native';
+import { feedback } from './feedback';
 import { supabase } from './supabase';
 
-function promptOpenSettings(label: string) {
-  Alert.alert(
+async function promptOpenSettings(label: string) {
+  const confirmed = await feedback.confirm(
     `${label} izni gerekli`,
     `Bu özelliği kullanmak için cihaz ayarlarından ${label.toLocaleLowerCase('tr-TR')} iznini açmalısınız.`,
-    [
-      { text: 'Vazgeç', style: 'cancel' },
-      { text: 'Ayarları aç', onPress: () => Linking.openSettings() },
-    ],
+    { confirmLabel: 'Ayarları aç' },
   );
+  if (confirmed) await Linking.openSettings();
 }
 
 export async function pick(camera: boolean, multiple = false): Promise<string[]> {
   if (camera) {
     const perm = await Picker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      promptOpenSettings('Kamera');
+      await promptOpenSettings('Kamera');
       return [];
     }
   } else {
     const perm = await Picker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      promptOpenSettings('Galeri');
+      await promptOpenSettings('Galeri');
       return [];
     }
   }

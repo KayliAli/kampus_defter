@@ -1,7 +1,6 @@
 import { Link } from 'expo-router';
 import { useState } from 'react';
 import {
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -12,10 +11,13 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { feedback } from '../../src/lib/feedback';
+import { useTheme } from '../../src/lib/theme';
 import { supabase } from '../../src/lib/supabase';
 import { COLORS, ui } from '../../src/lib/ui';
 
 export default function Login() {
+  useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -28,7 +30,7 @@ export default function Login() {
     try {
       await job();
     } catch (e) {
-      Alert.alert('İşlem tamamlanamadı', (e as Error).message);
+      feedback.show('İşlem tamamlanamadı', (e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -58,7 +60,7 @@ export default function Login() {
       setReset(true);
       setPassword('');
       setCode('');
-      Alert.alert('Kod gönderildi', 'E-postandaki kodu ve yeni şifreni gir.');
+      feedback.show('Kod gönderildi', 'E-postandaki kodu ve yeni şifreni gir.', 'success');
     });
 
   const changePassword = () =>
@@ -84,7 +86,7 @@ export default function Login() {
       setReset(false);
       setCode('');
       setPassword('');
-      Alert.alert('Başarılı', 'Şifren güncellendi.');
+      feedback.show('Başarılı', 'Şifren güncellendi.', 'success');
     });
 
   return (
@@ -149,7 +151,7 @@ export default function Login() {
             style={ui.passwordVisibilityButton}
           >
             <Ionicons
-              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+              name={showPassword ? 'eye-outline' : 'eye-off-outline'}
               size={21}
               color={COLORS.muted}
             />
@@ -180,6 +182,9 @@ export default function Login() {
         </Pressable>
         <Link href="/register" style={ui.link}>
           Hesap oluştur
+        </Link>
+        <Link href="/privacy" style={[ui.link, { paddingTop: 0 }]}>
+          Gizlilik ve KVKK
         </Link>
       </ScrollView>
     </KeyboardAvoidingView>
