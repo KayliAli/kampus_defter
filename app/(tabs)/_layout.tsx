@@ -1,9 +1,7 @@
-import { Tabs } from 'expo-router';
+import { router, Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Image, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { feedback } from '../../src/lib/feedback';
-import { supabase } from '../../src/lib/supabase';
 import { useTheme } from '../../src/lib/theme';
 import { COLORS } from '../../src/lib/ui';
 
@@ -13,7 +11,6 @@ const tabItems = [
   { name: 'events', title: 'Etkinlik', icon: 'school-outline' },
   { name: 'notes', title: 'Notlar', icon: 'document-text-outline' },
   { name: 'inbox', title: 'Gelen kutusu', icon: 'mail-outline' },
-  { name: 'settings', title: 'Ayarlar', icon: 'settings-outline' },
 ] as const;
 
 export default function Layout() {
@@ -26,6 +23,7 @@ export default function Layout() {
     notes: COLORS.notesAccent,
     inbox: COLORS.inboxAccent,
     settings: COLORS.settingsAccent,
+    profile: COLORS.settingsAccent,
   };
 
   return (
@@ -55,22 +53,20 @@ export default function Layout() {
         headerRight: () => (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Çıkış yap"
+            accessibilityLabel="Profil"
             hitSlop={8}
-            onPress={async () => {
-              const confirmed = await feedback.confirm(
-                'Çıkış yapılsın mı?',
-                'Cihazdaki mail bağlantısı ve planlı bildirimler temizlenir.',
-                { confirmLabel: 'Çıkış yap', destructive: true },
-              );
-              if (!confirmed) return;
-              const { error } = await supabase.auth.signOut();
-              if (error) feedback.show('Çıkış yapılamadı', error.message, 'error');
+            onPress={() => router.push('/profile')}
+            style={{
+              width: 40,
+              height: 40,
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginRight: 10,
+              borderRadius: 20,
+              backgroundColor: COLORS.navigationHighlight,
             }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginRight: 16 }}
           >
-            <Ionicons name="log-out-outline" size={19} color={COLORS.primaryAccent} />
-            <Text style={{ color: COLORS.primaryAccent, fontSize: 13, fontWeight: '600' }}>Çıkış</Text>
+            <Ionicons name="person-circle-outline" size={26} color={COLORS.primaryAccent} />
           </Pressable>
         ),
         tabBarActiveTintColor: pageAccents[route.name] ?? COLORS.primaryAccent,
@@ -136,6 +132,8 @@ export default function Layout() {
           />
         );
       })}
+      <Tabs.Screen name="settings" options={{ href: null }} />
+      <Tabs.Screen name="profile" options={{ href: null }} />
     </Tabs>
   );
 }

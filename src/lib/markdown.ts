@@ -7,10 +7,12 @@ export const escapeHtml = (s: string): string =>
     .replace(/'/g, '&#39;');
 
 const formatInline = (text: string): string =>
-  escapeHtml(text)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    escapeHtml(text)
+      .replace(/\$\$([^$]+)\$\$/g, '<span class="formula-block">$$$1$$</span>')
+      .replace(/\$([^$\n]+)\$/g, '<span class="formula-inline">$$$1$</span>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
 
 /** Basit ve güvenli Markdown -> HTML dönüştürücü (cihaz içi PDF için). */
 export function markdownToHtml(markdown: string): string {

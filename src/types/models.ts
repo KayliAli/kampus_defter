@@ -78,6 +78,7 @@ export interface CampusEvent {
 export interface MailItem {
   id: string;
   user_id?: string;
+  account_id?: string | null;
   external_message_id?: string;
   subject: string | null;
   sender: string | null;
@@ -88,6 +89,22 @@ export interface MailItem {
   converted_task_id?: string | null;
   converted_event_id?: string | null;
   is_mock?: boolean;
+  mail_accounts?: Pick<MailAccount, 'label' | 'email' | 'provider'> | null;
+}
+
+export type MailProvider = 'gmail' | 'outlook' | 'mock';
+export type MailAccountStatus = 'active' | 'needs_reauth' | 'error';
+
+export interface MailAccount {
+  id: string;
+  user_id: string;
+  email: string;
+  provider: MailProvider;
+  label: string;
+  sync_enabled: boolean;
+  last_mail_sync_at: string | null;
+  status: MailAccountStatus;
+  created_at: string;
 }
 
 export interface NoteArchive {
@@ -96,6 +113,7 @@ export interface NoteArchive {
   course_id: string | null;
   title: string;
   clean_markdown: string | null;
+  clean_html: string | null;
   key_concepts: string[];
   exam_highlights: string[];
   suggested_actions: string[];
@@ -114,5 +132,4 @@ export type MailConnectionStatus = {
   connected: boolean;
   expired: boolean;
   expiresAt: number | null;
-  hasRefreshToken: boolean;
 };

@@ -10,14 +10,19 @@ const CORS = {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETRYABLE_AI_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const FALLBACK_AI_STATUSES = new Set([500, 502, 503, 504]);
+const FALLBACK_AI_MODEL = 'gemini-3.6-flash';
 const MAX_AI_ATTEMPTS = 2;
-const AI_REQUEST_TIMEOUT_MS = 30000;
+const AI_REQUEST_TIMEOUT_MS = 60000;
 
 const okJson = (data: unknown, message = '') =>
   Response.json({ ok: true, data, message }, { headers: CORS });
 
 const failJson = (error_code: string, message: string) =>
   Response.json({ ok: false, error_code, message }, { headers: CORS });
+
+function isTimeoutError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'TimeoutError';
+}
 
 function parseModelJson(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -46,6 +51,7 @@ async function requestGemini(
         signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
+      if (isTimeoutError(error)) throw error;
       if (attempt === maxAttempts - 1) throw error;
       await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt + Math.random() * 250));
       continue;
@@ -120,7 +126,8 @@ Deno.serve(async (req) => {
       'Sen üniversite ders tahtası fotoğraflarını düzenli çalışma notuna dönüştüren bir asistansın. ' +
       'Eğik açıları, el yazısını ve matematiksel formülleri dikkatlice okuyarak Türkçe çıktı üret. ' +
       'Yalnızca şu şemada geçerli JSON döndür: ' +
-      '{"clean_markdown": string (başlıklar ve madde işaretleriyle düzenli ders notu), ' +
+      '{"clean_markdown": string (yalnızca okunaklı düz metin/Markdown yedeği), ' +
+      '"clean_html": string (tahtadaki ders notunun profesyonel HTML sürümü; güvenli sınırlı HTML kullan: h1-h4, p, strong, em, ul, ol, li, blockquote, pre, code, table, thead, tbody, tr, th, td, br, hr, sub, sup, div ve span; görsel sınıfları veya style kullanma; tabloları ve bölümleri düzenli kur; formülleri LaTeX olarak $...$ veya $$...$$ içine al ve OCR hatalarını düzelt), ' +
       '"key_concepts": string[] (anahtar kavramlar), ' +
       '"exam_highlights": string[] (sınavda çıkabilir odak noktaları), ' +
       '"suggested_actions": string[] (kısa, uygulanabilir çalışma görevleri veya hatırlatma önerileri)}';
@@ -134,20 +141,49 @@ Deno.serve(async (req) => {
           type: 'OBJECT',
           properties: {
             clean_markdown: { type: 'STRING' },
+            clean_html: { type: 'STRING' },
             key_concepts: { type: 'ARRAY', items: { type: 'STRING' } },
             exam_highlights: { type: 'ARRAY', items: { type: 'STRING' } },
             suggested_actions: { type: 'ARRAY', items: { type: 'STRING' } },
           },
-          required: ['clean_markdown', 'key_concepts', 'exam_highlights', 'suggested_actions'],
+          required: ['clean_markdown', 'clean_html', 'key_concepts', 'exam_highlights', 'suggested_actions'],
         },
       },
     };
     let usedModel = geminiModel;
-    let res = await requestGemini(usedModel, geminiKey, requestBody);
-    if (FALLBACK_AI_STATUSES.has(res.status) && usedModel !== 'gemini-3.6-flash') {
+    let res: Response;
+    try {
+      res = await requestGemini(usedModel, geminiKey, requestBody);
+    } catch (error) {
+      if (!isTimeoutError(error)) throw error;
+      if (usedModel === FALLBACK_AI_MODEL) {
+        return failJson('ai_unavailable', 'Gemini yanıtı 60 saniye içinde gelmedi. Lütfen biraz sonra tekrar deneyin.');
+      }
+
+      console.warn(`Gemini model "${usedModel}" zaman aşımına uğradı; yedek model deneniyor.`);
+      usedModel = FALLBACK_AI_MODEL;
+      try {
+        res = await requestGemini(usedModel, geminiKey, requestBody, 1);
+      } catch (fallbackError) {
+        if (!isTimeoutError(fallbackError)) throw fallbackError;
+        return failJson(
+          'ai_unavailable',
+          'Gemini ana modeli ve yedek modeli 60 saniye içinde yanıt vermedi. Lütfen biraz sonra tekrar deneyin.',
+        );
+      }
+    }
+    if (FALLBACK_AI_STATUSES.has(res.status) && usedModel !== FALLBACK_AI_MODEL) {
       await res.arrayBuffer();
-      usedModel = 'gemini-3.6-flash';
-      res = await requestGemini(usedModel, geminiKey, requestBody, 1);
+      usedModel = FALLBACK_AI_MODEL;
+      try {
+        res = await requestGemini(usedModel, geminiKey, requestBody, 1);
+      } catch (fallbackError) {
+        if (!isTimeoutError(fallbackError)) throw fallbackError;
+        return failJson(
+          'ai_unavailable',
+          'Gemini yedek modeli 60 saniye içinde yanıt vermedi. Lütfen biraz sonra tekrar deneyin.',
+        );
+      }
     }
     if (res.status === 401) {
       return failJson(
@@ -205,6 +241,7 @@ Deno.serve(async (req) => {
       course_id,
       title,
       clean_markdown: String(out.clean_markdown ?? '').trim(),
+      clean_html: String(out.clean_html ?? '').trim() || null,
       key_concepts: list(out.key_concepts),
       exam_highlights: list(out.exam_highlights),
       suggested_actions: list(out.suggested_actions),

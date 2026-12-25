@@ -191,19 +191,57 @@ export function DateTimePickerField({
               <View style={ui.between}>
                 <View style={{ gap: 3 }}>
                   <Text style={{ color: COLORS.text, fontWeight: '600' }}>Saat</Text>
-                  <Text style={ui.subtitle}>15 dakikalık adımlarla ayarlayın</Text>
+                  <Text style={ui.subtitle}>İstediğiniz saati seçin</Text>
                 </View>
                 <View style={ui.row}>
-                  <Pressable accessibilityRole="button" accessibilityLabel="15 dakika geri" onPress={() => adjustTime(-15)} style={ui.iconButton}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Bir saat geri" onPress={() => adjustTime(-60)} style={ui.iconButton}>
                     <Ionicons name="remove" size={19} color={accentColor} />
                   </Pressable>
                   <Text style={{ minWidth: 58, textAlign: 'center', color: COLORS.text, fontSize: 20, fontWeight: '700' }}>
                     {String(hour).padStart(2, '0')}:{String(minute).padStart(2, '0')}
                   </Text>
-                  <Pressable accessibilityRole="button" accessibilityLabel="15 dakika ileri" onPress={() => adjustTime(15)} style={ui.iconButton}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Bir saat ileri" onPress={() => adjustTime(60)} style={ui.iconButton}>
                     <Ionicons name="add" size={19} color={accentColor} />
                   </Pressable>
                 </View>
+              </View>
+              <View style={{ gap: 8 }}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {Array.from({ length: 24 }, (_, value) => (
+                    <Pressable
+                      key={`hour-${value}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${value} saat`}
+                      accessibilityState={{ selected: hour === value }}
+                      onPress={() => setHour(value)}
+                      style={[
+                        ui.chip,
+                        { width: 48, alignItems: 'center', paddingHorizontal: 8 },
+                        hour === value && { backgroundColor: accentColor, borderColor: accentColor },
+                      ]}
+                    >
+                      <Text style={[ui.chipText, hour === value && ui.chipTextActive]}>{String(value).padStart(2, '0')}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {Array.from({ length: 60 }, (_, value) => (
+                    <Pressable
+                      key={`minute-${value}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${value} dakika`}
+                      accessibilityState={{ selected: minute === value }}
+                      onPress={() => setMinute(value)}
+                      style={[
+                        ui.chip,
+                        { width: 48, alignItems: 'center', paddingHorizontal: 8 },
+                        minute === value && { backgroundColor: accentColor, borderColor: accentColor },
+                      ]}
+                    >
+                      <Text style={[ui.chipText, minute === value && ui.chipTextActive]}>{String(value).padStart(2, '0')}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
               </View>
             </ScrollView>
             <View style={ui.row}>

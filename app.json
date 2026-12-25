@@ -11,6 +11,7 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.kampusdefter.app",
       "adaptiveIcon": {
         "backgroundColor": "#193270",
         "foregroundImage": "./assets/uygulama_logo.png"
@@ -24,8 +25,17 @@
       "expo-router",
       "expo-status-bar",
       "expo-secure-store",
-      "expo-sharing",
-      "expo-web-browser"
-    ]
+      "expo-sharing"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "9294c820-5c58-42b4-8ae1-2e69d718785a"
+      }
+    }
   }
 }

@@ -48,7 +48,6 @@ const TABS = {
       name: 'Ders adı *',
       code: 'Ders kodu',
       instructor: 'Öğretim üyesi',
-      color_hex: 'Renk kodu (#2F6F5E)',
     },
   },
   schedule_items: {
@@ -63,6 +62,14 @@ const TABS = {
 
 type Tab = keyof typeof TABS;
 const isDateField = (k: string) => k === 'due_at';
+const COURSE_COLORS = [
+  { name: 'Yeşil', value: '#2F6F5E' },
+  { name: 'Mavi', value: '#355AA8' },
+  { name: 'Mor', value: '#7C3AED' },
+  { name: 'Turuncu', value: '#C56A18' },
+  { name: 'Kırmızı', value: '#B42318' },
+  { name: 'Gri', value: '#475569' },
+] as const;
 const SOURCE_LABEL: Record<string, string> = {
   mail: 'Mail',
   note: 'Not',
@@ -129,7 +136,13 @@ export default function Planner() {
   const switchTab = (next: Tab) => {
     if (next === tab) return;
     setTab(next);
-    setForm(next === 'schedule_items' ? { day_of_week: 1 } : {});
+    setForm(
+      next === 'schedule_items'
+        ? { day_of_week: 1 }
+        : next === 'courses'
+          ? { color_hex: COURSE_COLORS[0].value }
+          : {},
+    );
     setRows([]);
   };
 
@@ -152,7 +165,7 @@ export default function Planner() {
         const name = String(form.name ?? '').trim();
         if (!name) throw new Error('Ders adını girin.');
         const color = String(form.color_hex ?? '').trim() || '#2F6F5E';
-        if (!isValidHexColor(color)) throw new Error('Renk kodu #RRGGBB biçiminde olmalıdır (örn: #2F6F5E).');
+        if (!isValidHexColor(color)) throw new Error('Lütfen listeden bir ders rengi seçin.');
         v.name = name;
         v.code = String(form.code ?? '').trim() || null;
         v.instructor = String(form.instructor ?? '').trim() || null;
@@ -203,7 +216,13 @@ export default function Planner() {
         await check(supabase.from(tab).update({ notification_id: notifId }).eq('id', saved.id));
       }
 
-      setForm(tab === 'schedule_items' ? { day_of_week: 1 } : {});
+      setForm(
+        tab === 'schedule_items'
+          ? { day_of_week: 1 }
+          : tab === 'courses'
+            ? { color_hex: COURSE_COLORS[0].value }
+            : {},
+      );
       await load();
     });
 
@@ -247,7 +266,13 @@ export default function Planner() {
         if (r.attachment_path) {
           await supabase.storage.from('task-attachments').remove([r.attachment_path]);
         }
-        setForm(tab === 'schedule_items' ? { day_of_week: 1 } : {});
+        setForm(
+          tab === 'schedule_items'
+            ? { day_of_week: 1 }
+            : tab === 'courses'
+              ? { color_hex: COURSE_COLORS[0].value }
+              : {},
+        );
         await load();
       });
     });
@@ -384,6 +409,35 @@ export default function Planner() {
           ),
         )}
 
+        {tab === 'courses' && (
+          <View style={{ gap: 8 }}>
+            <Text style={ui.subtitle}>Ders rengi</Text>
+            <View style={[ui.row, { flexWrap: 'wrap' }]}>
+              {COURSE_COLORS.map((color) => {
+                const selected = (form.color_hex ?? COURSE_COLORS[0].value) === color.value;
+                return (
+                  <Pressable
+                    key={color.value}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    onPress={() => setForm({ ...form, color_hex: color.value })}
+                    style={[
+                      ui.chip,
+                      { paddingVertical: 8, borderColor: selected ? color.value : COLORS.borderStrong },
+                      selected && { backgroundColor: color.value, borderColor: color.value },
+                    ]}
+                  >
+                    <View style={ui.row}>
+                      <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: color.value, borderWidth: selected ? 1 : 0, borderColor: '#fff' }} />
+                      <Text style={[ui.chipText, selected && ui.chipTextActive]}>{color.name}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
         {hasCourse && (
           <View style={{ gap: 6 }}>
             <Text style={ui.subtitle}>
@@ -433,7 +487,15 @@ export default function Planner() {
                 ui.outlineButton,
                 { paddingHorizontal: 16, borderColor: COLORS.plannerAccent },
               ]}
-              onPress={() => setForm(tab === 'schedule_items' ? { day_of_week: 1 } : {})}
+                onPress={() =>
+                  setForm(
+                    tab === 'schedule_items'
+                      ? { day_of_week: 1 }
+                      : tab === 'courses'
+                        ? { color_hex: COURSE_COLORS[0].value }
+                        : {},
+                  )
+                }
             >
               <Text style={[ui.outlineButtonText, { color: COLORS.plannerAccent }]}>Vazgeç</Text>
             </Pressable>

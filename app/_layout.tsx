@@ -30,7 +30,7 @@ function RootContent() {
     const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
       if (event === 'SIGNED_OUT') {
-        forget();
+        void forget().catch((error) => console.error('Mail token cleanup failed.', error));
         cancelAll();
       }
     });
@@ -49,6 +49,17 @@ function RootContent() {
     if (session?.user.id) {
       sync();
     }
+  }, [session?.user.id]);
+
+  useEffect(() => {
+    let previousState = AppState.currentState;
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && previousState !== 'active' && session?.user.id) {
+        sync();
+      }
+      previousState = state;
+    });
+    return () => app.remove();
   }, [session?.user.id]);
 
   return (

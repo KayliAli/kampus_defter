@@ -2,7 +2,7 @@ import * as Picker from 'expo-image-picker';
 import * as N from 'expo-notifications';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { formatTurkishDateTime } from '../../src/lib/date';
 import { feedback } from '../../src/lib/feedback';
 import { userId } from '../../src/lib/image';
@@ -10,9 +10,14 @@ import { supabase } from '../../src/lib/supabase';
 import { useTheme } from '../../src/lib/theme';
 import { COLORS, ui } from '../../src/lib/ui';
 import { TabSwipeView } from '../../src/components/tab-swipe-view';
-import { connect, forget, getMailConnectionStatus } from '../../src/services/mail';
+import {
+  connectGmailAccount,
+  forget,
+  getMailTokenStatus,
+  listMailAccounts,
+} from '../../src/services/mail';
 import { cancelAll, schedule } from '../../src/services/notifications';
-import type { MailConnectionStatus, Profile } from '../../src/types/models';
+import type { MailAccount, MailConnectionStatus, Profile } from '../../src/types/models';
 
 type PermStatus = 'granted' | 'denied' | 'undetermined';
 
@@ -30,12 +35,9 @@ export default function Settings() {
   const { mode, setMode, storageError } = useTheme();
   const [profile, setProfile] = useState<Partial<Profile>>({});
   const [email, setEmail] = useState('');
-  const [mailStatus, setMailStatus] = useState<MailConnectionStatus>({
-    connected: false,
-    expired: false,
-    expiresAt: null,
-    hasRefreshToken: false,
-  });
+  const [mailAccounts, setMailAccounts] = useState<MailAccount[]>([]);
+  const [tokenStatuses, setTokenStatuses] = useState<Record<string, MailConnectionStatus>>({});
+  const [newMailLabel, setNewMailLabel] = useState('');
   const [notifPerm, setNotifPerm] = useState<PermStatus>('undetermined');
   const [camPerm, setCamPerm] = useState<PermStatus>('undetermined');
   const [libPerm, setLibPerm] = useState<PermStatus>('undetermined');
@@ -44,18 +46,24 @@ export default function Settings() {
 
   const load = useCallback(async () => {
     try {
-      const [{ data: sessionData }, profRes, mStatus, nPerm, cPerm, lPerm] = await Promise.all([
+      const [{ data: sessionData }, profRes, accounts, nPerm, cPerm, lPerm] = await Promise.all([
         supabase.auth.getSession(),
         supabase.from('profiles').select('*').single(),
-        getMailConnectionStatus(),
+        listMailAccounts(),
         N.getPermissionsAsync(),
         Picker.getCameraPermissionsAsync(),
         Picker.getMediaLibraryPermissionsAsync(),
       ]);
       if (profRes.error) throw profRes.error;
+      const statuses = await Promise.all(
+        accounts
+          .filter((account) => account.provider === 'gmail')
+          .map(async (account) => [account.id, await getMailTokenStatus(account.id)] as const),
+      );
       setEmail(sessionData.session?.user?.email ?? '');
       if (profRes.data) setProfile(profRes.data as Profile);
-      setMailStatus(mStatus);
+      setMailAccounts(accounts);
+      setTokenStatuses(Object.fromEntries(statuses));
       setNotifPerm((nPerm.status as PermStatus) ?? 'undetermined');
       setCamPerm((cPerm.status as PermStatus) ?? 'undetermined');
       setLibPerm((lPerm.status as PermStatus) ?? 'undetermined');
@@ -120,38 +128,87 @@ export default function Settings() {
     if (confirmed) await Linking.openSettings();
   };
 
-  const connectMail = () =>
+  const addMailAccount = () =>
     run(async () => {
-      const ok = await connect();
-      if (!ok) {
-        feedback.show('İptal edildi', 'Gmail bağlantısı tamamlanmadı.', 'warning');
+      const account = await connectGmailAccount(newMailLabel);
+      if (!account) {
+        feedback.show('İptal edildi', 'Gmail hesabı bağlanmadı.', 'warning');
         return;
       }
-      await saveProfile({ mail_provider: 'google', mail_sync_enabled: true });
-      feedback.show('Bağlandı', 'Gmail salt okunur erişimle bağlandı.', 'success');
+      setNewMailLabel('');
+      feedback.show('Gmail bağlandı', `${account.email} salt okunur erişimle eklendi.`, 'success');
     });
 
-  const disconnectMail = async () => {
+  const reconnectMailAccount = (account: MailAccount) =>
+    run(async () => {
+      if (account.provider === 'mock') {
+        const { error } = await supabase
+          .from('mail_accounts')
+          .update({ status: 'active', sync_enabled: true })
+          .eq('id', account.id);
+        if (error) throw error;
+      } else if (account.provider === 'gmail') {
+        const connected = await connectGmailAccount(account.label, account);
+        if (!connected) {
+          feedback.show('İptal edildi', 'Gmail hesabı yeniden bağlanmadı.', 'warning');
+        }
+      } else {
+        feedback.show('Desteklenmiyor', 'Bu sürümde yalnızca Gmail hesapları kullanılabilir.', 'warning');
+      }
+    });
+
+  const disconnectMailAccount = async (account: MailAccount) => {
     const confirmed = await feedback.confirm(
-      'Mail bağlantısını kes',
-      'Cihazdaki OAuth jetonu silinecek ve açılışta mail taraması kapatılacak.',
+      'Hesap bağlantısını kes',
+      `${account.label} hesabının cihazdaki jetonu silinecek ve eşitleme kapatılacak.`,
       { confirmLabel: 'Bağlantıyı kes', destructive: true },
     );
     if (!confirmed) return;
     await run(async () => {
-      await forget();
-      await saveProfile({ mail_provider: null, mail_sync_enabled: false });
+      await forget(account.id);
+      const { error } = await supabase
+        .from('mail_accounts')
+        .update({ sync_enabled: false, status: 'needs_reauth' })
+        .eq('id', account.id);
+      if (error) throw error;
+      const clearSummaries = await feedback.confirm(
+        'Mail özetlerini temizle?',
+        'Bu hesaptan alınmış eski mail özetleri de silinsin mi?',
+        { confirmLabel: 'Özetleri sil', destructive: true },
+      );
+      if (clearSummaries) {
+        const { error: deleteError } = await supabase.from('mail_items').delete().eq('account_id', account.id);
+        if (deleteError) throw deleteError;
+      }
     });
   };
 
-  const toggleMailSync = (value: boolean) =>
+  const toggleMailAccountSync = (account: MailAccount, value: boolean) =>
     run(async () => {
-      if (value && !mailStatus.connected) {
-        feedback.show('Mail bağlı değil', 'Açılışta tarama yapabilmek için önce Gmail’i bağlayın.', 'warning');
+      const tokenStatus = tokenStatuses[account.id];
+      const needsReauth = account.status === 'needs_reauth' ||
+        (account.provider === 'gmail' && !tokenStatus?.connected);
+      if (value && needsReauth && account.provider !== 'mock') {
+        feedback.show('Yeniden bağlanın', 'Eşitlemeyi açmadan önce Gmail hesabını yeniden bağlayın.', 'warning');
         return;
       }
-      await saveProfile({ mail_sync_enabled: value });
+      const { error } = await supabase.from('mail_accounts').update({ sync_enabled: value }).eq('id', account.id);
+      if (error) throw error;
     });
+
+  const deleteMailAccount = async (account: MailAccount) => {
+    const confirmed = await feedback.confirm(
+      'Mail hesabını kaldır',
+      `${account.label} hesabı ve bu hesaptan çekilmiş tüm mail özetleri silinsin mi?`,
+      { confirmLabel: 'Hesabı kaldır', destructive: true },
+    );
+    if (!confirmed) return;
+    await run(async () => {
+      await forget(account.id);
+      const { error } = await supabase.from('mail_accounts').delete().eq('id', account.id);
+      if (error) throw error;
+    });
+  };
 
   const toggleNotifications = (on: boolean) =>
     run(async () => {
@@ -194,17 +251,6 @@ export default function Settings() {
         await openSettingsPrompt(label);
       }
     });
-
-  const mailBadgeText = !mailStatus.connected
-    ? 'Bağlı değil'
-    : mailStatus.expired && !mailStatus.hasRefreshToken
-      ? 'Süresi doldu — Tekrar Bağla'
-      : 'Bağlı';
-  const mailBadgeColors = !mailStatus.connected
-    ? { backgroundColor: COLORS.settingsSurface, color: COLORS.settingsAccent }
-    : mailStatus.expired && !mailStatus.hasRefreshToken
-      ? { backgroundColor: COLORS.warningBg, color: COLORS.warningText }
-      : { backgroundColor: COLORS.successBg, color: COLORS.success };
 
   return (
     <TabSwipeView>
@@ -268,27 +314,80 @@ export default function Settings() {
       </Pressable>
 
       <View style={[ui.card, { borderLeftWidth: 3, borderLeftColor: COLORS.settingsAccent }]}>
-        <View style={ui.between}>
-          <Text style={[ui.sectionTitle, { color: COLORS.settingsAccent }]}>Mail bağlantısı</Text>
-          <View style={[ui.badge, { backgroundColor: mailBadgeColors.backgroundColor }]}>
-            <Text style={[ui.badgeText, { color: mailBadgeColors.color }]}>{mailBadgeText}</Text>
-          </View>
-        </View>
+        <Text style={[ui.sectionTitle, { color: COLORS.settingsAccent }]}>Gmail hesapları</Text>
         <Text style={ui.subtitle}>
-          OAuth erişim jetonu yalnızca bu cihazda şifreli olarak saklanır; veritabanına yazılmaz.
+          Gmail yalnızca salt okunur bağlanır. Jetonlar cihazda SecureStore’da tutulur ve Android uygulamasında yenilenir; gönderme, düzenleme, silme ve Gmail’de okundu işaretleme izni verilmez. Gerçek Gmail bağlantısı için Android geliştirme derlemesi gerekir.
         </Text>
-        {!!profile.last_mail_sync_at && (
-          <Text style={ui.subtitle}>Son tarama: {formatTurkishDateTime(profile.last_mail_sync_at)}</Text>
-        )}
-        <View style={ui.between}>
-          <Text style={{ color: COLORS.text, fontWeight: '500' }}>Açılışta mail kontrolü</Text>
-          <Switch
-            value={Boolean(profile.mail_sync_enabled)}
-            disabled={busy}
-            onValueChange={toggleMailSync}
-            trackColor={{ false: COLORS.borderStrong, true: COLORS.settingsAction }}
-          />
-        </View>
+        {mailAccounts.map((account) => {
+          const tokenStatus = tokenStatuses[account.id];
+          const unsupported = account.provider === 'outlook';
+          const needsReauth = account.status === 'needs_reauth' ||
+            (account.provider === 'gmail' && !tokenStatus?.connected);
+          const badge = unsupported
+            ? { label: 'Desteklenmiyor', bg: COLORS.settingsSurface, fg: COLORS.muted }
+            : needsReauth
+            ? { label: 'Yeniden bağlanmalı', bg: COLORS.warningBg, fg: COLORS.warningText }
+            : account.status === 'error'
+              ? { label: 'Hata', bg: COLORS.dangerBg, fg: COLORS.danger }
+              : { label: 'Bağlı', bg: COLORS.successBg, fg: COLORS.success };
+          return (
+            <View key={account.id} style={[ui.card, { backgroundColor: COLORS.bg, gap: 8 }]}>
+              <View style={ui.between}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: COLORS.text, fontWeight: '700' }}>{account.label}</Text>
+                  <Text style={ui.subtitle}>
+                    {account.email} · {account.provider === 'mock' ? 'Test hesabı' : account.provider === 'gmail' ? 'Gmail' : 'Outlook'}
+                  </Text>
+                </View>
+                <View style={[ui.badge, { backgroundColor: badge.bg }]}>
+                  <Text style={[ui.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+                </View>
+              </View>
+              {!!account.last_mail_sync_at && (
+                <Text style={ui.subtitle}>Son kontrol: {formatTurkishDateTime(account.last_mail_sync_at)}</Text>
+              )}
+              <View style={ui.between}>
+                <Text style={{ color: COLORS.text, fontWeight: '500' }}>Eşitleme açık</Text>
+                <Switch
+                  value={account.sync_enabled}
+                  disabled={busy || unsupported}
+                  onValueChange={(value) => toggleMailAccountSync(account, value)}
+                  trackColor={{ false: COLORS.borderStrong, true: COLORS.settingsAction }}
+                />
+              </View>
+              <View style={ui.row}>
+                <Pressable
+                  style={[ui.outlineButton, { flex: 1, borderColor: COLORS.settingsAccent }]}
+                  disabled={busy}
+                  onPress={() => reconnectMailAccount(account)}
+                >
+                  <Text style={[ui.outlineButtonText, { color: COLORS.settingsAccent }]}>
+                    {unsupported ? 'Kullanılamıyor' : needsReauth ? 'Yeniden bağla' : 'Bağlantıyı yenile'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[ui.dangerButton, { paddingHorizontal: 12 }]}
+                  disabled={busy}
+                  onPress={() => disconnectMailAccount(account)}
+                >
+                  <Text style={ui.dangerButtonText}>Bağlantıyı kes</Text>
+                </Pressable>
+              </View>
+              <Pressable disabled={busy} onPress={() => deleteMailAccount(account)}>
+                <Text style={[ui.link, { color: COLORS.danger, textAlign: 'left' }]}>Hesabı ve özetlerini kaldır</Text>
+              </Pressable>
+            </View>
+          );
+        })}
+        <Text style={{ color: COLORS.text, fontWeight: '700' }}>Yeni Gmail hesabı ekle</Text>
+        <TextInput
+          value={newMailLabel}
+          onChangeText={setNewMailLabel}
+          placeholder="Hesap etiketi (ör. Kişisel Gmail)"
+          placeholderTextColor={COLORS.muted}
+          autoCapitalize="sentences"
+          style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, padding: 12, color: COLORS.text }}
+        />
         <View style={ui.row}>
           <Pressable
             style={[
@@ -297,15 +396,10 @@ export default function Settings() {
               busy && ui.buttonDisabled,
             ]}
             disabled={busy}
-            onPress={connectMail}
+            onPress={addMailAccount}
           >
-            <Text style={ui.buttonText}>{mailStatus.connected ? 'Tekrar bağla' : 'Gmail’i bağla'}</Text>
+            <Text style={ui.buttonText}>Google ile bağlan</Text>
           </Pressable>
-          {mailStatus.connected && (
-            <Pressable style={[ui.dangerButton, { paddingHorizontal: 14 }]} disabled={busy} onPress={disconnectMail}>
-              <Text style={ui.dangerButtonText}>Bağlantıyı kes</Text>
-            </Pressable>
-          )}
         </View>
       </View>
 

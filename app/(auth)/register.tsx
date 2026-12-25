@@ -63,11 +63,13 @@ export default function Register() {
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: COLORS.surface }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
         contentContainerStyle={[ui.page, { flexGrow: 1, flex: undefined }]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
       >
         <View style={{ gap: 4, marginBottom: 8 }}>
           <Text style={ui.title}>Hesap oluştur</Text>

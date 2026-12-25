@@ -1,6 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { DateTimePickerField } from '../../src/components/calendar';
 import { formatTurkishDateTime, parseLocalDateTime } from '../../src/lib/date';
 import { feedback } from '../../src/lib/feedback';
@@ -8,9 +8,9 @@ import { supabase } from '../../src/lib/supabase';
 import { useTheme } from '../../src/lib/theme';
 import { COLORS, ui } from '../../src/lib/ui';
 import { TabSwipeView } from '../../src/components/tab-swipe-view';
-import { sync } from '../../src/services/mail';
-import { schedule } from '../../src/services/notifications';
-import type { MailCategory, MailItem } from '../../src/types/models';
+import { listMailAccounts, sync } from '../../src/services/mail';
+import { cancel, schedule } from '../../src/services/notifications';
+import type { MailAccount, MailCategory, MailItem } from '../../src/types/models';
 
 type InboxTab = MailCategory;
 
@@ -25,15 +25,28 @@ export default function Inbox() {
   useTheme();
   const [tab, setTab] = useState<InboxTab>('onemli');
   const [mails, setMails] = useState<MailItem[]>([]);
-  const [mock, setMock] = useState<MailItem[]>([]);
+  const [accounts, setAccounts] = useState<MailAccount[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [warning, setWarning] = useState('');
   const [date, setDate] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const m = await supabase.from('mail_items').select('*').order('received_at', { ascending: false });
-    setWarning(m.error?.message ?? '');
-    if (!m.error) setMails((m.data ?? []) as MailItem[]);
+    try {
+      const [m, a] = await Promise.all([
+        supabase
+          .from('mail_items')
+          .select('*,mail_accounts(label,email,provider)')
+          .order('received_at', { ascending: false }),
+        listMailAccounts(),
+      ]);
+      if (m.error) throw m.error;
+      setWarning('');
+      setMails((m.data ?? []) as MailItem[]);
+      setAccounts(a);
+    } catch (error) {
+      setWarning((error as Error).message);
+    }
   }, []);
 
   useFocusEffect(
@@ -46,9 +59,8 @@ export default function Inbox() {
     setBusy(true);
     try {
       const r = await sync();
-      setMock(r.mock);
-      setWarning(r.warning);
       await load();
+      if (r.warning) setWarning(r.warning);
     } catch (e) {
       setWarning((e as Error).message);
       feedback.show('Yenileme başarısız', (e as Error).message, 'error');
@@ -62,10 +74,9 @@ export default function Inbox() {
     setBusy(true);
     try {
       const mailItem = item;
-      const isMock = Boolean(mailItem.is_mock);
       const linkCol = kind === 'tasks' ? 'converted_task_id' : 'converted_event_id';
 
-      if (!isMock && mailItem[linkCol]) {
+      if (mailItem[linkCol]) {
         throw new Error(kind === 'tasks' ? 'Bu mail zaten göreve eklendi.' : 'Bu mail zaten takvime eklendi.');
       }
 
@@ -93,25 +104,42 @@ export default function Inbox() {
       const row = await supabase.from(kind).insert({ title, ...details }).select().single();
       if (row.error) throw row.error;
 
-      const notifId = await schedule(title, targetIso);
-      if (notifId) {
-        await supabase.from(kind).update({ notification_id: notifId }).eq('id', row.data.id);
+      const upd = await supabase
+        .from('mail_items')
+        .update({ [linkCol]: row.data.id, is_read: true })
+        .eq('id', mailItem.id)
+        .is(linkCol, null)
+        .select('id')
+        .maybeSingle();
+      if (upd.error || !upd.data) {
+        const rollback = await supabase.from(kind).delete().eq('id', row.data.id);
+        if (rollback.error) {
+          throw new Error(`Mail aktarımı tamamlanamadı; oluşturulan kayıt da kaldırılamadı: ${rollback.error.message}`);
+        }
+        if (upd.error) throw upd.error;
+        throw new Error(kind === 'tasks' ? 'Bu mail zaten göreve eklendi.' : 'Bu mail zaten takvime eklendi.');
       }
 
-      if (!isMock) {
-        const upd = await supabase
-          .from('mail_items')
-          .update({ [linkCol]: row.data.id, is_read: true })
-          .eq('id', mailItem.id);
-        if (upd.error) throw upd.error;
+      let reminderWarning = '';
+      try {
+        const notifId = await schedule(title, targetIso);
+        if (notifId) {
+          const reminderUpdate = await supabase.from(kind).update({ notification_id: notifId }).eq('id', row.data.id);
+          if (reminderUpdate.error) {
+            await cancel(notifId);
+            reminderWarning = ` Kayıt eklendi ancak hatırlatma saklanamadı: ${reminderUpdate.error.message}`;
+          }
+        }
+      } catch (error) {
+        reminderWarning = ` Kayıt eklendi ancak hatırlatma kurulamadı: ${(error as Error).message}`;
       }
 
       setDate('');
       await load();
       feedback.show(
-        'Eklendi',
-        `${title} · ${kind === 'tasks' ? 'Görevlere eklendi.' : 'Takvime eklendi.'}`,
-        'success',
+        reminderWarning ? 'Aktarıldı, hatırlatma kurulamadı' : 'Eklendi',
+        `${title} · ${kind === 'tasks' ? 'Görevlere eklendi.' : 'Takvime eklendi.'}${reminderWarning}`,
+        reminderWarning ? 'warning' : 'success',
       );
     } catch (e) {
       feedback.show('Eklenemedi', (e as Error).message, 'error');
@@ -121,7 +149,6 @@ export default function Inbox() {
   }
 
   async function toggleRead(mail: MailItem) {
-    if (mail.is_mock) return;
     const next = !mail.is_read;
     const { error } = await supabase.from('mail_items').update({ is_read: next }).eq('id', mail.id);
     if (error) {
@@ -129,6 +156,22 @@ export default function Inbox() {
       return;
     }
     await load();
+  }
+
+  async function openInGmail(mail: MailItem) {
+    const email = mail.mail_accounts?.email;
+    if (mail.mail_accounts?.provider !== 'gmail' || !email || !mail.external_message_id) {
+      feedback.show('Gmail bağlantısı yok', 'Bu kayıt için Gmail ileti bağlantısı bulunamadı.', 'warning');
+      return;
+    }
+    const url =
+      `https://mail.google.com/mail/u/0/?authuser=${encodeURIComponent(email)}` +
+      `#all/${encodeURIComponent(mail.external_message_id)}`;
+    try {
+      await Linking.openURL(url);
+    } catch (error) {
+      feedback.show('Gmail açılamadı', (error as Error).message, 'error');
+    }
   }
 
   async function clearAds() {
@@ -140,9 +183,10 @@ export default function Inbox() {
     if (!confirmed) return;
     setBusy(true);
     try {
-      const { error } = await supabase.from('mail_items').delete().eq('category', 'reklam');
+      let deletion = supabase.from('mail_items').delete().eq('category', 'reklam');
+      if (selectedAccountId) deletion = deletion.eq('account_id', selectedAccountId);
+      const { error } = await deletion;
       if (error) throw error;
-      setMock((prev) => prev.filter((m) => m.category !== 'reklam'));
       await load();
       feedback.show('Temizlendi', 'Reklam kayıtları kaldırıldı.', 'success');
     } catch (e) {
@@ -152,16 +196,21 @@ export default function Inbox() {
     }
   }
 
-  const realMailsForTab = mails.filter((m) => m.category === tab);
-  const mockForTab = mock.filter((m) => m.category === tab);
+  const visibleMails = mails.filter((mail) => !selectedAccountId || mail.account_id === selectedAccountId);
+  const mailsForTab = visibleMails.filter((m) => m.category === tab);
   const unreadCountFor = (key: InboxTab) => {
-    return [...mails, ...mock].filter((m) => m.category === key && !m.is_read).length;
+    return visibleMails.filter((m) => m.category === key && !m.is_read).length;
   };
   const convertedCountFor = (key: InboxTab) => {
-    return [...mails, ...mock].filter(
+    return visibleMails.filter(
       (m) => m.category === key && (Boolean(m.converted_task_id) || Boolean(m.converted_event_id)),
     ).length;
   };
+  const lastSync = accounts
+    .filter((account) => !selectedAccountId || account.id === selectedAccountId)
+    .map((account) => account.last_mail_sync_at)
+    .filter((value): value is string => Boolean(value))
+    .sort((a, b) => b.localeCompare(a))[0];
 
   return (
     <TabSwipeView>
@@ -170,9 +219,38 @@ export default function Inbox() {
       refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={COLORS.inboxAccent} />}
     >
       <View style={[ui.card, { borderLeftWidth: 4, borderLeftColor: COLORS.inboxAccent }]}>
-        <Text style={ui.sectionTitle}>Gelen kutusu</Text>
-        <Text style={ui.subtitle}>Önemli e-postalarınızı tek yerden düzenleyin.</Text>
+        <View style={ui.between}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={ui.sectionTitle}>Gelen kutusu</Text>
+            <Text style={ui.subtitle}>Önemli e-postalarınızı tek yerden düzenleyin.</Text>
+          </View>
+          <Pressable
+            disabled={busy}
+            onPress={refresh}
+            style={[ui.outlineButton, { alignSelf: 'flex-start', minWidth: 82 }]}
+          >
+            <Text style={ui.outlineButtonText}>{busy ? 'Taranıyor…' : 'Yenile'}</Text>
+          </Pressable>
+        </View>
+        <Text style={ui.subtitle}>
+          {busy ? 'Hesaplar sırayla taranıyor…' : `Son kontrol: ${lastSync ? formatTurkishDateTime(lastSync) : 'Henüz yok'}`}
+        </Text>
       </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+        {[{ id: null, label: 'Tümü' }, ...accounts.map((account) => ({ id: account.id, label: account.label }))].map((item) => {
+          const active = selectedAccountId === item.id;
+          return (
+            <Pressable
+              key={item.id ?? 'all'}
+              style={[ui.chip, active && { backgroundColor: COLORS.inboxAction, borderColor: COLORS.inboxAccent }]}
+              onPress={() => setSelectedAccountId(item.id)}
+            >
+              <Text style={[ui.chipText, active && ui.chipTextActive]}>{item.label}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
         {TABS.map(({ key, label }) => {
@@ -224,8 +302,8 @@ export default function Inbox() {
         </Pressable>
       )}
 
-      {realMailsForTab.length || mockForTab.length ? (
-        [...realMailsForTab, ...mockForTab].map((m) => (
+      {mailsForTab.length ? (
+        mailsForTab.map((m) => (
           <View
             key={m.id}
             style={[
@@ -240,19 +318,17 @@ export default function Inbox() {
                 {m.subject ?? '(Konusuz)'}
               </Text>
               <View style={[ui.row, { flexWrap: 'nowrap' }]}>
-                {!m.is_mock && (
-                  <View style={[ui.badge, { backgroundColor: m.is_read ? COLORS.bg : COLORS.primaryLight }]}>
-                    <Text style={[ui.badgeText, { color: m.is_read ? COLORS.muted : COLORS.inboxAccent }]}>
-                      {m.is_read ? 'Okundu' : 'Okunmadı'}
-                    </Text>
+                {!!m.mail_accounts?.label && (
+                  <View style={[ui.badge, { backgroundColor: COLORS.primaryLight }]}>
+                    <Text style={[ui.badgeText, { color: COLORS.inboxAccent }]}>{m.mail_accounts.label}</Text>
                   </View>
                 )}
-                {m.is_mock && (
-                  <View style={[ui.badge, { backgroundColor: COLORS.warningBg }]}>
-                    <Text style={[ui.badgeText, { color: COLORS.warningText }]}>Örnek</Text>
-                  </View>
-                )}
-                {tab === 'onemli' && !m.is_mock && (
+                <View style={[ui.badge, { backgroundColor: m.is_read ? COLORS.bg : COLORS.primaryLight }]}>
+                  <Text style={[ui.badgeText, { color: m.is_read ? COLORS.muted : COLORS.inboxAccent }]}>
+                    {m.is_read ? 'Okundu' : 'Okunmadı'}
+                  </Text>
+                </View>
+                {tab === 'onemli' && (
                   <View style={[ui.badge, { backgroundColor: COLORS.warningBg }]}>
                     <Text style={[ui.badgeText, { color: COLORS.warningText }]}>Sabit</Text>
                   </View>
@@ -282,24 +358,33 @@ export default function Inbox() {
             )}
             {tab !== 'reklam' && (
               <View style={ui.row}>
-                {!(m.converted_task_id && !m.is_mock) && (
+                {!m.converted_task_id && (
                   <Pressable disabled={busy} onPress={() => add(m, 'tasks')}>
                     <Text style={[ui.link, { color: COLORS.inboxAccent, textAlign: 'left' }]}>Göreve ekle</Text>
                   </Pressable>
                 )}
-                {!(m.converted_event_id && !m.is_mock) && (
+                {!m.converted_event_id && (
                   <Pressable disabled={busy} onPress={() => add(m, 'events')}>
                     <Text style={[ui.link, { color: COLORS.inboxAccent, textAlign: 'left' }]}>Takvime ekle</Text>
                   </Pressable>
                 )}
-                {!m.is_mock && (
-                  <Pressable disabled={busy} onPress={() => toggleRead(m)}>
-                    <Text style={[ui.link, { color: COLORS.inboxAccent, textAlign: 'left' }]}>
-                      {m.is_read ? 'Okunmadı yap' : 'Okundu işaretle'}
-                    </Text>
-                  </Pressable>
-                )}
+                <Pressable disabled={busy} onPress={() => toggleRead(m)}>
+                  <Text style={[ui.link, { color: COLORS.inboxAccent, textAlign: 'left' }]}>
+                    {m.is_read ? 'Uygulamada okunmadı yap' : 'Uygulamada okundu yap'}
+                  </Text>
+                </Pressable>
               </View>
+            )}
+            {m.mail_accounts?.provider === 'gmail' && !!m.external_message_id && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Özgün iletiyi Gmail'de aç"
+                onPress={() => void openInGmail(m)}
+              >
+                <Text style={[ui.link, { color: COLORS.inboxAccent, textAlign: 'left' }]}>
+                  Gmail’de aç ↗
+                </Text>
+              </Pressable>
             )}
           </View>
         ))
