@@ -186,6 +186,11 @@ export default function Login() {
         <Link href="/privacy" style={[ui.link, { paddingTop: 0 }]}>
           Gizlilik ve KVKK
         </Link>
+        <Text style={[ui.subtitle, { fontWeight: '300', textAlign: 'center', marginTop: 12 }]}>
+          Kampüs Defter,{' '}
+          <Text style={{ fontWeight: '300' }}>Kampüs Defter Yazılım ve Danışmanlık Ltd. Şti.</Text>{' '}
+          tarafından geliştirilmiştir.
+        </Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
