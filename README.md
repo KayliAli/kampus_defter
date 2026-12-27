@@ -71,7 +71,7 @@ release/              Dağıtılabilir Android APK dosyası
 ```
 
 ## Lisans
-
+Bu proje Mobil Cihazlar için Uygulama G. Dersi kapsamında geliştirilmiştir.
 Bu proje geliştirme ve kullanım amaçlıdır.
 
 <div align="center">
