@@ -14,7 +14,6 @@
 </div>
 
 ---
-
 ## Android Uygulamasını İndir
 
 <div align="center">
